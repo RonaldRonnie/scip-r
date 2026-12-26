@@ -31,9 +31,6 @@ uses [Semantic Versioning](https://semver.org/).
   is flagged exported by `export("%||%")`, and `` export(`f<-`) ``,
   `` exportMethods(`[`) `` and `` importFrom(pkg, `f`) `` match quoted or
   backticked definitions alike.
-
-### Fixed
-
 - R6 members in `private = list(...)` are no longer flagged exported;
   `public` and `active` members still follow their class.
 
