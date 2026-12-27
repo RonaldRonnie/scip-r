@@ -30,7 +30,7 @@ from scipr.resolve import (
     resolve_run_id,
     resolver_script,
 )
-from tests.conftest import FIXTURES, symbols_at
+from tests.conftest import FIXTURES, MakePackage, symbols_at
 
 RESOLUTION = FIXTURES / "testpkg-resolution.json"
 
@@ -78,6 +78,11 @@ def test_guessed_names(fresh_index: scip.Index) -> None:
     assert "sd" not in names and "setMethod" not in names  # importFrom-resolved statically
     assert "quantile" not in names  # explicit stats::quantile is not a guess
     assert names == sorted(names)
+
+
+def test_guessed_names_are_plain(make_package: MakePackage) -> None:
+    root = make_package({"R/a.R": 'f <- function(x) `names<-`(x, "b")\n'})
+    assert guessed_names(build_index(root)) == ["names<-"]
 
 
 def test_find_rscript_explicit_missing(tmp_path: Path) -> None:
@@ -129,7 +134,7 @@ def test_merge_adds_s3_relationship(fresh_index: scip.Index, resolution: dict) -
     stats = merge_resolution(fresh_index, resolution)
     assert stats.s3_relationships == 0  # the static NAMESPACE link was rewritten, not added
     doc = fresh_index.documents[0]
-    m = next(s for s in doc.symbols if s.symbol.endswith("print.zresult()."))
+    m = next(s for s in doc.symbols if s.symbol.endswith("`print.zresult`()."))
     assert [(r.symbol, r.is_implementation) for r in m.relationships] == [
         ("scip-r r base 4.6.0 print().", True)
     ]
@@ -141,7 +146,7 @@ def test_merge_keeps_static_s4_relationship_without_duplicating(
     stats = merge_resolution(fresh_index, resolution)
     assert stats.s4_relationships == 0  # already present from the static pass
     doc = fresh_index.documents[0]
-    m = next(s for s in doc.symbols if s.symbol.endswith("width(Interval)."))
+    m = next(s for s in doc.symbols if s.symbol.endswith("`width,Interval-method`()."))
     assert len(m.relationships) == 1
     assert stats.unmatched_methods == []
 
@@ -201,7 +206,7 @@ def test_merge_reports_unmatched_methods(fresh_index: scip.Index, resolution: di
         }
     )
     stats = merge_resolution(fresh_index, resolution)
-    assert stats.unmatched_methods == ["S3 format.x", "S4 show(Nope)."]
+    assert stats.unmatched_methods == ["S3 format.x", "S4 `show,Nope-method`()."]
 
 
 def test_metadata_record(resolution: dict, tmp_path: Path) -> None:
@@ -307,6 +312,18 @@ def test_real_resolver_end_to_end(testpkg_dir: Path, tmp_path: Path) -> None:
     occ = symbols_at(idx, "R/stats_helpers.R")
     sd = next(s for s in occ if s.endswith(" sd()."))
     assert sd.startswith("scip-r r stats ") and " . " not in sd
+
+
+@needs_r
+def test_real_resolver_resolves_backticked_calls(make_package: MakePackage) -> None:
+    from scipr.resolve import resolve_index
+
+    root = make_package({"R/a.R": 'f <- function(x) `names<-`(x, "b")\n'})
+    idx = build_index(root)
+    result = resolve_index(idx, root)
+    assert result.stats.resolved == result.stats.guessed_before == 1
+    (sym,) = symbols_at(idx, "R/a.R").keys() - {"scip-r cran pkg 1.0.0 f().", "local 0"}
+    assert sym.startswith("scip-r r base ") and sym.endswith(" `names<-`().")
 
 
 # --- review-gap features ------------------------------------------------------------

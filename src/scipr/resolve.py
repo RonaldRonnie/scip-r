@@ -40,7 +40,7 @@ from typing import Any
 
 from . import __version__
 from . import scip_pb2 as scip
-from .parser import GUESSED_PACKAGE, index_arguments
+from .parser import GUESSED_PACKAGE, _display_name, index_arguments
 from .symbols import (
     UNKNOWN_MANAGER,
     UNKNOWN_VERSION,
@@ -298,7 +298,7 @@ def merge_resolution(index: scip.Index, resolution: dict[str, Any]) -> MergeStat
             descriptor,
             manager=manager or packages.manager(pkg) or UNKNOWN_MANAGER,
         )
-        needed_external.setdefault(sym, f"{pkg}::{parse_symbol(sym).name}")
+        needed_external.setdefault(sym, f"{pkg}::{_display_name(parse_symbol(sym).name or '')}")
         return sym
 
     def generic_symbol(m: dict[str, Any]) -> str:
@@ -371,7 +371,7 @@ def merge_resolution(index: scip.Index, resolution: dict[str, Any]) -> MergeStat
             continue
         info = index.external_symbols.add()
         info.symbol = sym
-        base_doc = f"{parsed.package}::{parsed.name}"
+        base_doc = f"{parsed.package}::{_display_name(parsed.name or '')}"
         if via.get(sym) == "installed":
             doc_str = f"{base_doc}  {VERSIONED_NOTE}"
         elif sym in via:

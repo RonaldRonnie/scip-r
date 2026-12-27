@@ -32,8 +32,8 @@ and a message.
 | `scip-r . base . mean().` (guessed) | `scip-r r base 4.6.0 mean().` |
 | `scip-r . stats . quantile().` (explicit `stats::`) | `scip-r r stats 4.6.0 quantile().` (manager and version filled) |
 | `scip-r . dplyr . filter().` | `scip-r cran dplyr 1.1.4 filter().` |
-| `print.zresult().` implements `scip-r . base . print().` (static guess) | implements `scip-r r base 4.6.0 print().` |
-| S4 method `width(Interval).` | relationship to its generic, local or external, signatures normalised (`ANY` padding) |
+| `` `print.zresult`(). `` implements `scip-r . base . print().` (static guess) | implements `scip-r r base 4.6.0 print().` |
+| S4 method `` `width,Interval-method`(). `` | relationship to its generic, local or external, signatures normalised (`ANY` padding) |
 | class `B#` | relationship to each superclass (`contains`, R6 `inherit`) with package and version |
 | static provenance stamps only | `tool_info.arguments` gains `resolve_run_id=…`, `resolver=…`, `r_version=…`, `bioc_version=…` |
 

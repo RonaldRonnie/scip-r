@@ -48,14 +48,17 @@ from tree_sitter import Node, Parser
 
 from . import scip_pb2 as scip
 from .package import (
+    R_ESCAPES,
     R_LANGUAGE,
     NamespaceInfo,
     PackageInfo,
     S3Method,
     find_r_files,
+    identifier_name,
     provenance,
     read_description,
     read_namespace,
+    string_value,
 )
 from .symbols import (
     UNKNOWN_MANAGER,
@@ -213,6 +216,11 @@ def _decode(src: bytes, node: Node) -> str:
     return src[node.start_byte : node.end_byte].decode("utf-8", "replace")
 
 
+def _name(src: bytes, node: Node) -> str:
+    """The R name an identifier node spells (backticks and escapes undone)."""
+    return identifier_name(_decode(src, node))
+
+
 def signature_of(info: scip.SymbolInformation) -> scip.Signature:
     """``info.signature_documentation``, typed. The generated stub declares
     the field as ``Signature`` inside ``SymbolInformation``, where that name
@@ -233,18 +241,13 @@ _RESERVED_WORDS = frozenset(
 
 
 def _display_name(name: str) -> str:
-    """``name`` as R would print it in a call: backticked unless syntactic.
-    Names taken from a backticked identifier arrive with their backticks."""
-    if len(name) > 1 and name.startswith("`") and name.endswith("`"):
-        # This is source spelling, not a decoded R name. Keep its escapes
-        # intact; only remove quoting when the contents need no escaping.
-        unquoted = name[1:-1]
-        if _SYNTACTIC_NAME_RE.fullmatch(unquoted) and unquoted not in _RESERVED_WORDS:
-            return unquoted
+    """``name`` as R would print it in a call: backticked unless syntactic."""
+    if _SYNTACTIC_NAME_RE.fullmatch(name) and name not in _RESERVED_WORDS:
         return name
-    if _SYNTACTIC_NAME_RE.match(name) and name not in _RESERVED_WORDS:
-        return name
-    return "`" + name.replace("`", "\\`") + "`"
+    escaped = name.replace("\\", "\\\\").replace("`", "\\`")
+    for code, char in R_ESCAPES.items():
+        escaped = escaped.replace(char, "\\" + code)
+    return f"`{escaped}`"
 
 
 def _atoms(node: Node) -> list[Node]:
@@ -403,7 +406,7 @@ class ExternalRef:
 
     @property
     def documentation(self) -> str:
-        doc = f"{self.package}::{self.name}"
+        doc = f"{self.package}::{_display_name(self.name)}"
         if self.via == "guess":
             return f"{doc}  {GUESSED_NOTE}"
         if self.via == "importFrom":
@@ -464,7 +467,7 @@ def _target_name(src: bytes, node: Node) -> str | None:
     ``"%+%" <- function(a, b) ...`` and ``"foo<-" <- function(x, value) ...``.
     """
     if node.type == "identifier":
-        return _decode(src, node)
+        return _name(src, node)
     if node.type == "string":
         return _string_value(src, node)
     return None
@@ -535,18 +538,15 @@ def _call_name(src: bytes, node: Node) -> str | None:
     if fn is None:
         return None
     if fn.type == "identifier":
-        return _decode(src, fn)
+        return _name(src, fn)
     if fn.type == "namespace_operator":
         rhs = fn.child_by_field_name("rhs")
-        return _decode(src, rhs) if rhs is not None else None
+        return _name(src, rhs) if rhs is not None else None
     return None
 
 
 def _string_value(src: bytes, node: Node) -> str | None:
-    if node.type != "string":
-        return None
-    content = next((c for c in node.children if c.type == "string_content"), None)
-    return _decode(src, content) if content is not None else ""
+    return string_value(src, node) if node.type == "string" else None
 
 
 def _string_list(src: bytes, node: Node) -> list[str] | None:
@@ -578,7 +578,10 @@ def _call_args(src: bytes, node: Node) -> list[tuple[str | None, Node]]:
         if value is None:
             continue
         name_node = a.child_by_field_name("name")
-        out.append((_decode(src, name_node) if name_node is not None else None, value))
+        name = None
+        if name_node is not None:
+            name = _target_name(src, name_node) or _decode(src, name_node)
+        out.append((name, value))
     return out
 
 
@@ -647,7 +650,7 @@ def _s3_registration(src: bytes, node: Node) -> S3Registration | None:
         if generic is not None and cls is not None:
             method = f"{generic}.{cls}"
     elif method_node.type == "identifier":
-        method = _decode(src, method_node)
+        method = _name(src, method_node)
     else:
         method = _string_value(src, method_node)
     return S3Registration(generic, pkg, cls, method, a.get(gen_key))
@@ -671,7 +674,7 @@ def _namespace_of(src: bytes, node: Node) -> str | None:
     if node.type == "string":
         return _string_value(src, node)
     if node.type == "identifier":
-        return "base" if _decode(src, node) == ".BaseNamespaceEnv" else None
+        return "base" if _name(src, node) == ".BaseNamespaceEnv" else None
     if node.type != "call":
         return None
     fn = _call_name(src, node)
@@ -823,7 +826,7 @@ def _definer_call(src: bytes, node: Node) -> DefinerCall | None:
         else:
             inh = named.get("inherit")
             if inh is not None and inh.type == "identifier":
-                inherit = _decode(src, inh)
+                inherit = _name(src, inh)
         members: list[Member] = []
         for section in R6_SECTIONS if system == "R6" else RC_SECTIONS if system == "RC" else ():
             if section in named:
@@ -867,7 +870,7 @@ def _definer_call(src: bytes, node: Node) -> DefinerCall | None:
             name_node=name_node,
             signature=tuple(sig),
             function=fn if fn is not None and fn.type == "function_definition" else None,
-            function_ref=_decode(src, fn) if fn is not None and fn.type == "identifier" else None,
+            function_ref=_name(src, fn) if fn is not None and fn.type == "identifier" else None,
         )
     return None
 
@@ -1027,8 +1030,8 @@ class DocumentIndexer:
 
     # -- helpers -------------------------------------------------------------
 
-    def text(self, node: Node) -> str:
-        return _decode(self.src, node)
+    def name(self, node: Node) -> str:
+        return _name(self.src, node)
 
     def top_level_symbol_string(self, sym: TopLevelSymbol) -> str:
         return symbol_string(
@@ -1155,7 +1158,7 @@ class DocumentIndexer:
                 reg.generic_node,
                 self._s3_generic_symbol(reg.generic, reg.generic_package, dynamic=True),
             )
-            qualified = reg.generic
+            qualified = _display_name(reg.generic)
             if reg.generic_package:
                 qualified = f"{reg.generic_package}::{qualified}"
             severity = scip.Severity.Information
@@ -1203,7 +1206,7 @@ class DocumentIndexer:
             self.document.occurrences[-1],
             scip.Severity.Warning,
             DIAG_NAMESPACE_WRITE,
-            f"{w.function}() writes {w.package}::{w.name} at runtime",
+            f"{w.function}() writes {w.package}::{_display_name(w.name)} at runtime",
         )
 
     def index(self, root: Node) -> None:
@@ -1291,7 +1294,7 @@ class DocumentIndexer:
                     continue
                 name_node = p.child_by_field_name("name")
                 if name_node is not None and name_node.type == "identifier":
-                    local_sym = inner.define(self.text(name_node))
+                    local_sym = inner.define(self.name(name_node))
                     self.emit_occurrence(name_node, local_sym, scip.SymbolRole.Definition)
                 default = p.child_by_field_name("default")
                 if default is not None:
@@ -1319,15 +1322,19 @@ class DocumentIndexer:
         op = node.child_by_field_name("operator")
         if pkg_node is None or name_node is None:
             return
-        ref = ExternalRef(
-            self.text(pkg_node), self.text(name_node), is_call=is_call, guessed=False
-        )
+        package = _target_name(self.src, pkg_node)
+        name = _target_name(self.src, name_node)
+        if package is None or name is None:
+            return
+        ref = ExternalRef(package, name, is_call=is_call, guessed=False)
         self.note_external(ref)
         internal = op is not None and op.type == ":::"
         self.emit_occurrence(
             name_node,
             ref.symbol,
-            override_documentation=f"{ref.package}:::{ref.name}" if internal else None,
+            override_documentation=f"{ref.package}:::{_display_name(ref.name)}"
+            if internal
+            else None,
         )
 
     def _walk_extract(self, node: Node, scope: Scope | None) -> None:
@@ -1340,11 +1347,11 @@ class DocumentIndexer:
             if (
                 lhs.type == "identifier"
                 and self._class_ctx is not None
-                and self.text(lhs) in SELF_NAMES
+                and self.name(lhs) in SELF_NAMES
                 and rhs is not None
                 and rhs.type == "identifier"
             ):
-                name = self.text(rhs)
+                name = self.name(rhs)
                 for kind in ("member_function", "member_field"):
                     sym = self.top_level.get(_symbol_key(kind, name, owner=self._class_ctx))
                     if sym is not None:
@@ -1447,10 +1454,10 @@ class DocumentIndexer:
             if child.type == "identifier" and not var_seen:
                 var_seen = True
                 if scope is not None:
-                    existing = scope.get(self.text(child))
+                    existing = scope.get(self.name(child))
                     if existing is None:
                         self.emit_occurrence(
-                            child, scope.define(self.text(child)), scip.SymbolRole.Definition
+                            child, scope.define(self.name(child)), scip.SymbolRole.Definition
                         )
                     else:
                         self.emit_occurrence(child, existing, 0)
@@ -1460,7 +1467,7 @@ class DocumentIndexer:
             self.walk(body, scope)
 
     def handle_name_use(self, node: Node, scope: Scope | None, *, is_call: bool) -> None:
-        name = self.text(node)
+        name = self.name(node)
         if scope is not None:
             local_sym = scope.get(name)
             if local_sym is not None:

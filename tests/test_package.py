@@ -99,11 +99,23 @@ if (FALSE) export(no)
 def test_parse_namespace_strips_backticks() -> None:
     ns = parse_namespace(
         b'export(`%||%`)\nexportMethods(`[`, "length")\nimportFrom(rlang, `abort`)\n'
+        b"S3method(`[`, foo)\nS3method(base::`$<-`, foo, `foo\\`set`)\n"
     )
     assert ns.exports == {"%||%"}
     assert ns.export_methods == {"[", "length"}
     assert ns.imports == {"abort": "rlang"}
-    assert ns.is_exported("`%||%`")
+    assert ns.is_exported("%||%")
+    assert ns.s3methods == [
+        S3Method("[", "foo", "[.foo"),
+        S3Method("$<-", "foo", "foo`set", "base"),
+    ]
+
+
+def test_parse_namespace_undoes_string_escapes() -> None:
+    ns = parse_namespace(b'export("a\\"b")\nexportPattern("^[^\\\\.]")\n')
+    assert ns.exports == {'a"b'}
+    assert ns.export_patterns == ["^[^\\.]"]
+    assert ns.is_exported("pub") and not ns.is_exported(".hidden")
 
 
 def test_is_exported_bad_pattern_is_ignored() -> None:

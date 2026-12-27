@@ -52,6 +52,13 @@ def test_symbol_row_parsed_columns(testpkg_index: scip.Index) -> None:
     p = next(r for r in rows["symbols"] if r["name"] == "print.zresult")
     assert p["exported"] is False
     assert p["signature"] == "print.zresult(x, ...)"
+    assert p["descriptor"] == "`print.zresult`()."
+    width = next(r for r in rows["symbols"] if r["is_method"])
+    assert (width["descriptor"], width["name"], width["disambiguator"]) == (
+        "`width,Interval-method`().",
+        "width",
+        "Interval",
+    )
     interval = next(r for r in rows["symbols"] if r["name"] == "Interval")
     assert interval["signature"] is None  # classes have no call signature
     assert all(r["signature"] is None for r in rows["external_symbols"])

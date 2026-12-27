@@ -143,6 +143,53 @@ def find_r_files(pkg_dir: Path | str, collate: tuple[str, ...] | list[str] = ())
     return ordered + rest
 
 
+# ---- R names -------------------------------------------------------------------
+
+# Single-character escapes R undoes in strings and backticked names.
+R_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def unescape(text: str) -> str:
+    """Undo R's backslash escapes: ``\\n`` is a newline, and a backslash
+    before punctuation is dropped. Octal, ``\\x`` and ``\\u`` escapes are
+    rare in names and kept as written."""
+    if "\\" not in text:
+        return text
+    out: list[str] = []
+    chars = iter(text)
+    for c in chars:
+        if c == "\\":
+            nxt = next(chars, "")
+            if nxt in R_ESCAPES:
+                c = R_ESCAPES[nxt]
+            elif nxt.isalnum():
+                c += nxt
+            elif nxt:
+                c = nxt
+        out.append(c)
+    return "".join(out)
+
+
+def identifier_name(text: str) -> str:
+    """The R name an identifier's source text spells: a backticked
+    identifier loses its backticks and its escapes (`` `f<-` `` is ``f<-``)."""
+    if len(text) > 1 and text[0] == text[-1] == "`":
+        return unescape(text[1:-1])
+    return text
+
+
+def string_value(src: bytes, node: Node) -> str:
+    """Value of a ``string`` node; raw strings (``r"(...)"``) keep their
+    backslashes."""
+    content = next((c for c in node.children if c.type == "string_content"), None)
+    if content is None:
+        return ""
+    text = src[content.start_byte : content.end_byte].decode("utf-8", "replace")
+    if any(c.type == "escape_sequence" for c in content.children):
+        return unescape(text)
+    return text
+
+
 # ---- NAMESPACE -------------------------------------------------------------------
 
 
@@ -166,17 +213,9 @@ class NamespaceInfo:
     s3methods: list[S3Method] = field(default_factory=list)
 
     def is_exported(self, name: str) -> bool:
-        name = _unquote_name(name)
         if name in self.exports:
             return True
         return any(_r_regex_match(pat, name) for pat in self.export_patterns)
-
-
-def _unquote_name(name: str) -> str:
-    """``name`` without the backticks R accepts around any name."""
-    if len(name) > 2 and name[0] == name[-1] == "`":
-        return name[1:-1]
-    return name
 
 
 def _r_regex_match(pattern: str, name: str) -> bool:
@@ -204,16 +243,11 @@ def _arg_values(src: bytes, call: Node) -> list[tuple[str | None, Node]]:
 
 
 def _name_of(src: bytes, node: Node) -> str | None:
-    """Identifier or string literal text."""
+    """The R name an identifier or string literal spells."""
     if node.type == "identifier":
-        return src[node.start_byte : node.end_byte].decode("utf-8", "replace")
+        return identifier_name(src[node.start_byte : node.end_byte].decode("utf-8", "replace"))
     if node.type == "string":
-        content = next((c for c in node.children if c.type == "string_content"), None)
-        return (
-            src[content.start_byte : content.end_byte].decode("utf-8", "replace")
-            if content
-            else ""
-        )
+        return string_value(src, node)
     return None
 
 
@@ -230,7 +264,7 @@ def parse_namespace(src: bytes) -> NamespaceInfo:
         directive = src[fn.start_byte : fn.end_byte].decode()
         args = _arg_values(src, stmt)
         positional = [v for n, v in args if n is None]
-        names = [_unquote_name(n) for n in (_name_of(src, v) for v in positional) if n is not None]
+        names = [n for n in (_name_of(src, v) for v in positional) if n is not None]
         if directive == "export":
             ns.exports.update(names)
         elif directive == "exportPattern":

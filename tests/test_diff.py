@@ -10,6 +10,7 @@ from scipr import scip_pb2 as scip
 from scipr import write_index
 from scipr.cli import app
 from scipr.diff import diff_indexes, render_markdown
+from scipr.symbols import parse_symbol
 from tests.conftest import BuildVersion
 
 runner = CliRunner()
@@ -166,9 +167,102 @@ def test_s4_methods_match_on_their_signature_classes(build_version: BuildVersion
         "2.0", {"R/a.R": common + 'setMethod("area", "Circle", function(shape) 2)\n'}
     )
     assert changes(old, new) == {
-        ("symbol", "removed", "area(Square)."),
-        ("symbol", "added", "area(Circle)."),
+        ("symbol", "removed", "`area,Square-method`()."),
+        ("symbol", "added", "`area,Circle-method`()."),
     }
+
+
+# Names that scip-r spelled differently before #71.
+SPELLINGS = {
+    "NAMESPACE": 'export(print.demo)\nexport("f<-")\nexportClasses(my.class)\n',
+    "R/a.R": (
+        "print.demo <- function(x, ...) invisible(x)\n"
+        '"f<-" <- function(x, value) x\n'
+        'setClass("my.class", representation(n = "numeric"))\n'
+        'setGeneric("area", function(shape, other) standardGeneric("area"))\n'
+        'setMethod("area", signature("A", "B"), function(shape, other) 1)\n'
+        'Counter <- R6::R6Class("Counter", public = list(add.one = function() 1, n.max = 0))\n'
+        "scale.it <- function(x) stats::p.adjust(x)\n"
+    ),
+}
+
+
+def _legacy(symbol: str) -> str:
+    """``symbol`` as scip-r spelled it before #71: names never escaped, S4
+    methods as ``generic(Class1,Class2).``."""
+    p = parse_symbol(symbol)
+    if p.descriptor is None or p.name is None:
+        return symbol
+    if p.is_class:
+        descriptor = f"{p.name}#"
+    elif p.is_method:
+        descriptor = f"{p.name}({p.disambiguator})."
+    else:
+        descriptor = p.name + ("()." if p.is_function else ".")
+    if p.owner is not None:
+        descriptor = f"{p.owner}#{descriptor}"
+    return symbol.removesuffix(p.descriptor) + descriptor
+
+
+def _legacy_info(info: scip.SymbolInformation) -> None:
+    info.symbol = _legacy(info.symbol)
+    info.enclosing_symbol = _legacy(info.enclosing_symbol)
+    for rel in info.relationships:
+        rel.symbol = _legacy(rel.symbol)
+
+
+def _legacy_index(index: scip.Index) -> scip.Index:
+    """A copy of ``index`` with every symbol in the spelling from before #71."""
+    old = scip.Index()
+    old.CopyFrom(index)
+    for doc in old.documents:
+        for info in doc.symbols:
+            _legacy_info(info)
+        for occ in doc.occurrences:
+            occ.symbol = _legacy(occ.symbol)
+    for info in old.external_symbols:
+        _legacy_info(info)
+    return old
+
+
+def test_index_from_before_escaping_matches_one_from_after(build_version: BuildVersion) -> None:
+    old = _legacy_index(build_version("1.0", SPELLINGS))
+    new = build_version("2.0", SPELLINGS)
+    old_descriptors = {parse_symbol(i.symbol).descriptor for d in old.documents for i in d.symbols}
+    assert {
+        "print.demo().",
+        "f<-().",
+        "my.class#",
+        "area(A,B).",
+        "Counter#add.one().",
+        "Counter#n.max.",
+    } <= old_descriptors
+    assert "scip-r . stats . p.adjust()." in {i.symbol for i in old.external_symbols}
+    assert diff_indexes(old, new).rows == []
+    assert diff_indexes(new, old).rows == []
+
+
+def test_changes_across_the_spelling_boundary(build_version: BuildVersion) -> None:
+    files = dict(SPELLINGS)
+    files["R/a.R"] = (
+        SPELLINGS["R/a.R"]
+        .replace("print.demo <- function(x, ...)", "print.demo <- function(x, digits, ...)")
+        .replace('signature("A", "B")', 'signature("A", "C")')
+    )
+    old = _legacy_index(build_version("1.0", SPELLINGS))
+    rows = diff_indexes(old, build_version("2.0", files)).rows
+    assert sorted((r["change"], r["descriptor"]) for r in rows) == [
+        ("added", "`area,A,C-method`()."),
+        ("removed", "`area,A,B-method`()."),
+        ("signature_changed", "`print.demo`()."),
+    ]
+    removed = next(r for r in rows if r["change"] == "removed")
+    assert removed["old_symbol"] == "scip-r cran pkg 1.0 area(A,B)."
+    assert (removed["name"], removed["disambiguator"], removed["is_method"]) == (
+        "area",
+        "A,B",
+        True,
+    )
 
 
 def test_last_definition_wins(build_version: BuildVersion) -> None:

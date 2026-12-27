@@ -424,11 +424,112 @@ def test_string_literal_lhs_defines_operator_and_replacement_functions(
     idx = build_index(root)
     infos = {s.symbol: s.kind for s in idx.documents[0].symbols}
     assert infos == {
-        "scip-r cran pkg 1.0.0 %+%().": scip.SymbolInformation.Kind.Function,
-        "scip-r cran pkg 1.0.0 foo<-().": scip.SymbolInformation.Kind.Function,
+        "scip-r cran pkg 1.0.0 `%+%`().": scip.SymbolInformation.Kind.Function,
+        "scip-r cran pkg 1.0.0 `foo<-`().": scip.SymbolInformation.Kind.Function,
     }
     occ = symbols_at(idx, "R/a.R")
-    assert occ["scip-r cran pkg 1.0.0 %+%()."] == [[0, 0, 5]]  # whole string literal incl. quotes
+    # whole string literal incl. quotes
+    assert occ["scip-r cran pkg 1.0.0 `%+%`()."] == [[0, 0, 5]]
+
+
+# --- one spelling per R name ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("src", "descriptor"),
+    [
+        ('"f<-" <- function(x, value) x\n', "`f<-`()."),
+        ("`f<-` <- function(x, value) x\n", "`f<-`()."),
+        ('"$<-.uneval" <- function(x, i, value) x\n', "`$<-.uneval`()."),
+        ("`$.theme` <- function(x, i) x\n", "`$.theme`()."),
+        ("print.demo <- function(x, ...) x\n", "`print.demo`()."),
+        ("`plain` <- function(x) x\n", "plain()."),
+        ("`a\\`b` <- 1\n", "`a``b`."),
+    ],
+)
+def test_quoting_in_source_does_not_change_the_symbol(
+    make_package: MakePackage, src: str, descriptor: str
+) -> None:
+    idx = build_index(make_package({"R/a.R": src}))
+    assert [s.symbol for s in idx.documents[0].symbols] == [f"scip-r cran pkg 1.0.0 {descriptor}"]
+
+
+def test_s3method_link_and_backticked_call_share_one_symbol(make_package: MakePackage) -> None:
+    root = make_package({"R/a.R": '"[.foo" <- function(x, i) x\ng <- function(x) `[`(x, 1)\n'})
+    (root / "NAMESPACE").write_text('S3method("[", foo)\n')
+    idx = build_index(root)
+    bracket = "scip-r . base . `[`()."
+    assert [s.symbol for s in idx.external_symbols] == [bracket]
+    method = idx.documents[0].symbols[0]
+    assert method.symbol == "scip-r cran pkg 1.0.0 `[.foo`()."
+    assert [r.symbol for r in method.relationships] == [bracket]
+    assert symbols_at(idx, "R/a.R")[bracket] == [[1, 17, 20]]
+
+
+def test_backticked_call_finds_string_defined_function(make_package: MakePackage) -> None:
+    root = make_package({"R/a.R": '"f<-" <- function(x, value) x\ng <- function(a) `f<-`(a, 1)\n'})
+    positions: list = []
+    idx = build_index(root, positions_out=positions)
+    occ = symbols_at(idx, "R/a.R")
+    assert occ["scip-r cran pkg 1.0.0 `f<-`()."] == [[0, 0, 5], [1, 17, 22]]
+    assert list(idx.external_symbols) == [] and positions == []
+
+
+def test_guessed_and_qualified_names_are_plain(make_package: MakePackage) -> None:
+    src = 'f <- function(x) { `names<-`(x, "b"); pkg::`g<-`(x, 1); base::`[[`(x, 1) }\n'
+    positions: list = []
+    idx = build_index(make_package({"R/a.R": src}), positions_out=positions)
+    assert [p["name"] for p in positions] == ["names<-"]
+    assert sorted(s.symbol for s in idx.external_symbols) == [
+        "scip-r . base . `[[`().",
+        "scip-r . base . `names<-`().",
+        "scip-r . pkg . `g<-`().",
+    ]
+
+
+def test_namespace_operator_reads_quoted_names(make_package: MakePackage) -> None:
+    src = 'f <- function(x) { stats::sd(x); stats::"sd"(x); base:::`[.data.frame`(x, 1) }\n'
+    idx = build_index(make_package({"R/a.R": src}))
+    assert {s.symbol: list(s.documentation) for s in idx.external_symbols} == {
+        "scip-r . stats . sd().": ["stats::sd"],
+        "scip-r . base . `[.data.frame`().": ["base::`[.data.frame`"],
+    }
+    occ = symbols_at(idx, "R/a.R")
+    assert len(occ["scip-r . stats . sd()."]) == 2
+    docs = [o.override_documentation for o in idx.documents[0].occurrences]
+    assert ["base:::`[.data.frame`"] in [list(d) for d in docs]
+
+
+def test_dotted_class_s4_and_member_names_are_escaped(make_package: MakePackage) -> None:
+    src = (
+        'setClass("my.class", representation(x = "numeric"))\n'
+        'setGeneric("area", function(a, b) standardGeneric("area"))\n'
+        'setMethod("area", signature("A", "B"), function(a, b) 1)\n'
+        'Counter <- R6::R6Class("Counter", public = list(\n'
+        "  `add.one` = function() self$`add.one`(),\n"
+        '  "n.max" = 1\n'
+        "))\n"
+    )
+    root = make_package({"R/a.R": src})
+    idx = build_index(root)
+    syms = {s.symbol.split(" ", 4)[4] for s in idx.documents[0].symbols}
+    assert {
+        "`my.class`#",
+        "area().",
+        "`area,A,B-method`().",
+        "Counter#",
+        "Counter#`add.one`().",
+        "Counter#`n.max`.",
+    } <= syms
+    occ = symbols_at(idx, "R/a.R")
+    assert occ["scip-r cran pkg 1.0.0 Counter#`add.one`()."] == [[4, 2, 11], [4, 30, 39]]
+    names = {(s.owner, s.name) for s in collect_top_level_symbols(find_r_files(root)).values()}
+    assert {("Counter", "add.one"), ("Counter", "n.max"), (None, "my.class")} <= names
+
+
+def test_backticked_parameter_is_the_same_local(make_package: MakePackage) -> None:
+    idx = build_index(make_package({"R/a.R": "f <- function(`x`) x + `x`\n"}))
+    assert symbols_at(idx, "R/a.R")["local 0"] == [[0, 14, 17], [0, 19, 20], [0, 23, 26]]
 
 
 def test_destructuring_targets_are_walked_not_defined(make_package: MakePackage) -> None:
@@ -452,19 +553,19 @@ def test_s4_class_generic_and_method_symbols(testpkg_index: scip.Index) -> None:
     K = scip.SymbolInformation.Kind
     assert infos["scip-r cran testpkg 0.1.0 Interval#"].kind == K.Class
     assert infos["scip-r cran testpkg 0.1.0 width()."].kind == K.Function
-    assert infos["scip-r cran testpkg 0.1.0 width(Interval)."].kind == K.Method
+    assert infos["scip-r cran testpkg 0.1.0 `width,Interval-method`()."].kind == K.Method
     assert infos["scip-r cran testpkg 0.1.0 Counter#"].kind == K.Class
     assert infos["scip-r cran testpkg 0.1.0 Counter."].kind == K.Variable
     occ = symbols_at(testpkg_index, "R/classes.R")
     assert occ["scip-r cran testpkg 0.1.0 Interval#"] == [[1, 9, 19]]  # the string literal
     assert occ["scip-r cran testpkg 0.1.0 width()."] == [[3, 11, 18]]
-    assert occ["scip-r cran testpkg 0.1.0 width(Interval)."] == [[5, 10, 17]]
+    assert occ["scip-r cran testpkg 0.1.0 `width,Interval-method`()."] == [[5, 10, 17]]
     assert occ["scip-r cran testpkg 0.1.0 Counter#"] == [[14, 19, 28]]
 
 
 def test_s4_method_implements_local_generic(testpkg_index: scip.Index) -> None:
     doc = testpkg_index.documents[0]
-    method = next(s for s in doc.symbols if s.symbol.endswith("width(Interval)."))
+    method = next(s for s in doc.symbols if s.symbol.endswith("`width,Interval-method`()."))
     assert [(r.symbol, r.is_implementation) for r in method.relationships] == [
         ("scip-r cran testpkg 0.1.0 width().", True)
     ]
@@ -501,10 +602,10 @@ def test_setmethod_signature_forms(make_package: MakePackage) -> None:
     idx = build_index(root)
     syms = sorted(s.symbol for s in idx.documents[0].symbols)
     assert syms == [
-        "scip-r cran pkg 1.0.0 combine(A,B).",
-        "scip-r cran pkg 1.0.0 length(Foo).",
-        "scip-r cran pkg 1.0.0 merge(A).",  # trailing ANY dropped
-        "scip-r cran pkg 1.0.0 show(Foo).",
+        "scip-r cran pkg 1.0.0 `combine,A,B-method`().",
+        "scip-r cran pkg 1.0.0 `length,Foo-method`().",
+        "scip-r cran pkg 1.0.0 `merge,A-method`().",  # trailing ANY dropped
+        "scip-r cran pkg 1.0.0 `show,Foo-method`().",
     ]
     # external generic: no static relationship (scip-r resolve adds it)
     assert all(list(s.relationships) == [] for s in idx.documents[0].symbols)
@@ -602,9 +703,11 @@ def test_extra_arguments_are_stamped(make_package: MakePackage) -> None:
 def test_exported_flag_from_namespace(testpkg_index: scip.Index) -> None:
     docs = {s.symbol: list(s.documentation) for d in testpkg_index.documents for s in d.symbols}
     assert EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 zscore()."]
-    assert EXPORTED_DOC not in docs["scip-r cran testpkg 0.1.0 print.zresult()."]
+    assert EXPORTED_DOC not in docs["scip-r cran testpkg 0.1.0 `print.zresult`()."]
     assert EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 Interval#"]  # exportClasses
-    assert EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 width(Interval)."]  # exportMethods
+    assert (
+        EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 `width,Interval-method`()."]
+    )  # exportMethods
     assert EXPORTED_DOC not in docs["scip-r cran testpkg 0.1.0 width()."]
     assert EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 Counter#"]  # via export(Counter)
     assert EXPORTED_DOC in docs["scip-r cran testpkg 0.1.0 Counter#add()."]
@@ -616,7 +719,7 @@ def test_export_pattern(make_package: MakePackage) -> None:
     idx = build_index(root)
     docs = {s.symbol: list(s.documentation) for s in idx.documents[0].symbols}
     assert EXPORTED_DOC in docs["scip-r cran pkg 1.0.0 pub()."]
-    assert EXPORTED_DOC not in docs["scip-r cran pkg 1.0.0 .hidden()."]
+    assert EXPORTED_DOC not in docs["scip-r cran pkg 1.0.0 `.hidden`()."]
 
 
 def test_backticked_names_match_namespace_exports(make_package: MakePackage) -> None:
@@ -642,7 +745,7 @@ def test_backticked_names_match_namespace_exports(make_package: MakePackage) -> 
         for s in idx.documents[0].symbols
         if EXPORTED_DOC in s.documentation
     }
-    assert exported == {"`%||%`().", "%&&%().", "`f<-`().", "`%:%`().", "[(Box)."}
+    assert exported == {"`%||%`().", "`%&&%`().", "`f<-`().", "`%:%`().", "`[,Box-method`()."}
 
 
 def test_no_namespace_means_no_export_marks(make_package: MakePackage) -> None:
@@ -683,8 +786,8 @@ def test_s3method_links_to_local_and_qualified_generics(make_package: MakePackag
         s.symbol: [r.symbol for r in s.relationships if r.is_implementation]
         for s in idx.documents[0].symbols
     }
-    assert rels["scip-r cran pkg 1.0.0 area.square()."] == ["scip-r cran pkg 1.0.0 area()."]
-    assert rels["scip-r cran pkg 1.0.0 format.square()."] == ["scip-r . base . format()."]
+    assert rels["scip-r cran pkg 1.0.0 `area.square`()."] == ["scip-r cran pkg 1.0.0 area()."]
+    assert rels["scip-r cran pkg 1.0.0 `format.square`()."] == ["scip-r . base . format()."]
     assert rels["scip-r cran pkg 1.0.0 summarise_it()."] == ["scip-r . dplyr . summarise()."]
     ext = {s.symbol: s.documentation[0] for s in idx.external_symbols}
     assert ext["scip-r . base . format()."] == "base::format"  # package given, not guessed
@@ -808,8 +911,8 @@ def test_setmethod_named_arguments(make_package: MakePackage) -> None:
     idx = build_index(root)
     assert sorted(s.symbol for s in idx.documents[0].symbols) == [
         "scip-r cran pkg 1.0.0 Foo#",
+        "scip-r cran pkg 1.0.0 `show,Foo-method`().",
         "scip-r cran pkg 1.0.0 go().",
-        "scip-r cran pkg 1.0.0 show(Foo).",
     ]
 
 
@@ -866,11 +969,11 @@ def test_top_level_assign_defines_a_symbol(make_package: MakePackage) -> None:
     doc = idx.documents[0]
     kinds = {s.symbol: s.kind for s in doc.symbols}
     K = scip.SymbolInformation.Kind
-    assert kinds["scip-r cran pkg 1.0.0 [.RGList()."] == K.Function
+    assert kinds["scip-r cran pkg 1.0.0 `[.RGList`()."] == K.Function
     assert kinds["scip-r cran pkg 1.0.0 helper."] == K.Variable
     assert not any("elsewhere" in s or "local_only" in s for s in kinds)
     occ = symbols_at(idx, "R/a.R")
-    assert occ["scip-r cran pkg 1.0.0 [.RGList()."] == [[0, 7, 17]]  # the string literal
+    assert occ["scip-r cran pkg 1.0.0 `[.RGList`()."] == [[0, 7, 17]]  # the string literal
     assert occ["scip-r cran pkg 1.0.0 helper."] == [[1, 11, 19], [3, 43, 49]]
     assert len(occ["scip-r . base . assign()."]) == 4  # assign itself is still a call
 
@@ -882,9 +985,9 @@ def test_s3_registered_alias_is_a_function(make_package: MakePackage) -> None:
     (root / "NAMESPACE").write_text('S3method("dimnames<-", MAList)\n')
     idx = build_index(root)
     syms = {s.symbol: s for s in idx.documents[0].symbols}
-    alias = syms["scip-r cran pkg 1.0.0 dimnames<-.MAList()."]
+    alias = syms["scip-r cran pkg 1.0.0 `dimnames<-.MAList`()."]
     assert alias.kind == scip.SymbolInformation.Kind.Function
-    assert [r.symbol for r in alias.relationships] == ["scip-r . base . dimnames<-()."]
+    assert [r.symbol for r in alias.relationships] == ["scip-r . base . `dimnames<-`()."]
 
 
 # --- parse diagnostics ---------------------------------------------------------------
@@ -950,7 +1053,7 @@ def test_signature_has_every_formal(testpkg_index: scip.Index) -> None:
     sigs = _signatures(testpkg_index)
     assert sigs["zscore()."] == "zscore(x, na.rm = TRUE)"
     assert sigs["winsorize()."] == "winsorize(x, probs = c(0.05, 0.95))"
-    assert sigs["print.zresult()."] == "print.zresult(x, ...)"
+    assert sigs["`print.zresult`()."] == "print.zresult(x, ...)"
     info = next(
         s for d in testpkg_index.documents for s in d.symbols if s.symbol.endswith(" zscore().")
     )
@@ -1025,12 +1128,11 @@ def test_signature_backticks_non_syntactic_names(make_package: MakePackage) -> N
         "`plain` <- function(b) b\n"
     )
     sigs = _signatures(build_index(make_package({"R/a.R": src})))
-    assert sigs["%+%()."] == "`%+%`(e1, e2)"
-    assert sigs["foo<-()."] == "`foo<-`(x, value)"
-    # backticked identifiers keep their backticks in the symbol; the
-    # signature backticks only when the name needs it
+    assert sigs["`%+%`()."] == "`%+%`(e1, e2)"
+    assert sigs["`foo<-`()."] == "`foo<-`(x, value)"
+    # the signature backticks only when the name needs it
     assert sigs["`my fun`()."] == "`my fun`(a)"
-    assert sigs["`plain`()."] == "plain(b)"
+    assert sigs["plain()."] == "plain(b)"
 
 
 @pytest.mark.parametrize("name", [r"`a\`b`", r"`a\\b`", r"`a\nb`"])
@@ -1061,15 +1163,15 @@ def test_signature_s4_generic_and_methods(make_package: MakePackage) -> None:
     sigs = _signatures(idx)
     assert sigs["area()."] == "area(shape, ...)"
     assert sigs["grow()."] == "grow(x, scale = 1)"
-    assert sigs["area(Square)."] == "area(shape, ...)"
+    assert sigs["`area,Square-method`()."] == "area(shape, ...)"
     # named `signature =` doesn't shift the positional `definition`
-    assert sigs["area(Circle)."] == "area(shape, digits = 2L, ...)"
+    assert sigs["`area,Circle-method`()."] == "area(shape, digits = 2L, ...)"
     # definition given by name: formals of that package function, even if
     # it is defined in a later file
-    assert sigs["grow(Square)."] == "grow(x, scale = 1)"
+    assert sigs["`grow,Square-method`()."] == "grow(x, scale = 1)"
     # formals source alone can't see
     assert "summary()." not in sigs
-    assert "grow(Circle)." not in sigs
+    assert "`grow,Circle-method`()." not in sigs
 
 
 def test_signature_setgeneric_use_as_default(make_package: MakePackage) -> None:
@@ -1151,11 +1253,11 @@ def test_runtime_s3_registration_links_method_to_generic(make_package: MakePacka
         for doc in idx.documents
         for s in doc.symbols
     }
-    assert rels["vec_proxy.sfc_POINT()."] == ["scip-r . vctrs . vec_proxy()."]
-    assert rels["print.foo()."] == ["scip-r . base . print()."]
+    assert rels["`vec_proxy.sfc_POINT`()."] == ["scip-r . vctrs . vec_proxy()."]
+    assert rels["`print.foo`()."] == ["scip-r . base . print()."]
     assert rels["my_fmt()."] == ["scip-r . base . format()."]
-    assert rels["tbl_vars.dt()."] == ["scip-r . dplyr . tbl_vars()."]
-    assert rels["summary.bar()."] == ["scip-r . base . summary()."]
+    assert rels["`tbl_vars.dt`()."] == ["scip-r . dplyr . tbl_vars()."]
+    assert rels["`summary.bar`()."] == ["scip-r . base . summary()."]
     ext = {s.symbol: s.documentation[0] for s in idx.external_symbols}
     assert "guessed" in ext["scip-r . base . print()."]  # resolve will fill it in
     assert ext["scip-r . vctrs . vec_proxy()."] == "vctrs::vec_proxy"
@@ -1219,9 +1321,9 @@ def test_namespace_writes_are_write_access(make_package: MakePackage) -> None:
         if roles & scip.SymbolRole.WriteAccess
     ]
     assert writes == [
-        (1, "scip-r . base . cbind.data.frame()."),
-        (2, "scip-r . base . cbind.data.frame()."),
-        (3, "scip-r . base . rbind.data.frame()."),
+        (1, "scip-r . base . `cbind.data.frame`()."),
+        (2, "scip-r . base . `cbind.data.frame`()."),
+        (3, "scip-r . base . `rbind.data.frame`()."),
         (4, "scip-r . other . opt."),
         (6, "scip-r cran pkg 1.0.0 own."),
     ]
@@ -1231,7 +1333,7 @@ def test_namespace_writes_are_write_access(make_package: MakePackage) -> None:
     )
     assert len(_diags(idx)) == 4  # the own-namespace write is not flagged
     ext = {s.symbol: s.documentation[0] for s in idx.external_symbols}
-    assert "written at runtime" in ext["scip-r . base . cbind.data.frame()."]
+    assert "written at runtime" in ext["scip-r . base . `cbind.data.frame`()."]
     assert index_arguments(idx)["namespace_writes"] == "4"
 
 
@@ -1263,9 +1365,9 @@ def test_runtime_s3_registration_review_cases(make_package: MakePackage) -> None
         s.symbol.split(" ")[-1]: [r.symbol for r in s.relationships if r.is_implementation]
         for s in idx.documents[0].symbols
     }
-    assert rels["filter.foo()."] == ["scip-r . dplyr . filter()."]
-    assert rels["print.bar()."] == ["scip-r . base . print()."]
-    assert rels["format.baz()."] == ["scip-r . base . format()."]
+    assert rels["`filter.foo`()."] == ["scip-r . dplyr . filter()."]
+    assert rels["`print.bar`()."] == ["scip-r . base . print()."]
+    assert rels["`format.baz`()."] == ["scip-r . base . format()."]
     # every registration's diagnostic sits on the registering call's name
     occ = idx.documents[0].occurrences
     flagged = [(list(o.range), o.symbol.split(" ")[-1]) for o in occ if o.diagnostics]
