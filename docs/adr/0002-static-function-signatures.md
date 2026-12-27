@@ -1,8 +1,8 @@
 # ADR 0002: Function signatures from the static pass, in `signature_documentation`
 
-- Status: proposed
+- Status: accepted (2026-12-26, with [#52](https://github.com/seandavi/scip-r/pull/52))
 - Date: 2026-11-04
-- Deciders: Marcel Ramos (proposer); Sean Davis (maintainer, review pending)
+- Deciders: Marcel Ramos (proposer); Sean Davis (maintainer)
 
 ## Context
 
