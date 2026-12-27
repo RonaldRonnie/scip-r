@@ -11,3 +11,4 @@ it and the old record says so at the top. New records start from
 | --- | --- | --- |
 | [0001](0001-r-based-resolution.md) | Second-level resolution with an R session, as an optional add-on | accepted |
 | [0002](0002-static-function-signatures.md) | Function signatures from the static pass, in `signature_documentation` | proposed |
+| [0003](0003-python-cli-and-files-as-the-interface.md) | Stay in Python, with the command line and files as the interface for R users | accepted |
