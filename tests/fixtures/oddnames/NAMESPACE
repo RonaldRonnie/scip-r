@@ -1,0 +1,6 @@
+export("f<-", "g<-", print.demo, "%+%", "a b", Counter)
+exportClasses(my.class)
+exportMethods(area, "[")
+S3method("[", demo)
+S3method(print, demo)
+importFrom(stats, p.adjust)
