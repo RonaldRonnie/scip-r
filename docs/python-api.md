@@ -82,7 +82,8 @@ from scipr import parse_symbol
 
 p = parse_symbol("scip-r r stats 4.6.0 sd().")
 p.manager, p.package, p.version, p.name, p.is_function  # 'r', 'stats', '4.6.0', 'sd', True
-parse_symbol("scip-r cran pkg 1.0 width(Interval).").disambiguator  # 'Interval'
+parse_symbol("scip-r cran pkg 1.0 `print.demo`().").name  # 'print.demo'
+parse_symbol("scip-r cran pkg 1.0 `width,Interval-method`().").disambiguator  # 'Interval'
 parse_symbol("scip-r cran pkg 1.0 Foo#").is_class  # True
 parse_symbol("scip-r cran pkg 1.0 Counter#add().").owner  # 'Counter'
 parse_symbol("local 3").is_local  # True
@@ -91,7 +92,10 @@ parse_symbol("local 3").is_local  # True
 `scipr.symbols` also exposes the constructors `symbol_string` (with a
 `manager=` keyword), `descriptor_for`, `method_descriptor` (drops trailing
 `ANY`), `class_descriptor` and `member_descriptor` if you emit symbols in
-the same convention from another tool.
+the same convention from another tool. They take plain R names and add
+backticks where SCIP's grammar needs them; `escape_name` does that for a
+single name. `parse_symbol` also reads the spelling of indexes made
+before #71 (`print.demo().`, `area(A,B).`).
 
 ## Flatten to tables
 

@@ -2,11 +2,13 @@
 
 :func:`diff_indexes` matches what each index defines and references and
 returns one row per change. Symbol strings embed the package version, so
-matching is on the descriptor (``f().``, ``show(A).``, ``Foo#``), never on
-the raw string. ``f().`` and ``f.`` match each other: both are the binding
-``f``, and which one the indexer writes depends on whether it could tell
-that the right-hand side is a function. Backticks are ignored too, so a
-name defined as a quoted string or in backticks is the same symbol.
+matching is on the parsed symbol (owner, name, S4 signature and kind),
+never on the raw string. Spelling is ignored, so an index written before
+names were escaped (``print.demo().``, ``area(A,B).``) matches one written
+after (```print.demo`().``, ```area,A,B-method`().``). ``f().`` and ``f.``
+match each other: both are the binding ``f``, and which one the indexer
+writes depends on whether it could tell that the right-hand side is a
+function.
 
 Two scopes:
 
@@ -27,7 +29,8 @@ Two scopes:
 Every row carries the index columns of the *new* index, so a diff sits
 with the release it describes, plus ``old_index_version`` and
 ``old_resolve_run_id`` from the old one. The parsed symbol columns describe
-the new symbol, or the old one for removals.
+the new symbol, or the old one for removals; ``descriptor`` is always in
+the current spelling.
 
 :func:`render_markdown` is a readable view of the same rows. The Parquet
 writer needs the optional ``export`` extra.
@@ -50,7 +53,7 @@ from .export import (
     symbol_fields,
 )
 from .parser import EXPORTED_DOC, signature_of
-from .symbols import UNKNOWN_VERSION, parse_symbol
+from .symbols import UNKNOWN_VERSION, ParsedSymbol, parse_symbol
 
 # Also the order of the rows in the markdown summary.
 CHANGES: tuple[str, ...] = (
@@ -87,19 +90,22 @@ class IndexDiff:
     rows: list[Row]
 
 
-def _binding(descriptor: str) -> str:
-    key = descriptor.replace("`", "")
-    return key[: -len("().")] + "." if key.endswith("().") else key
+def _binding(p: ParsedSymbol) -> str | None:
+    """The descriptor in the current spelling, with ``f().`` read as ``f.``."""
+    key = p.canonical_descriptor
+    if key is None or not key.endswith("()."):
+        return key
+    return key.removesuffix("().") + "."
 
 
 def _definitions(index: scip.Index) -> dict[str, _Definition]:
     out: dict[str, _Definition] = {}
     for doc in index.documents:
         for info in doc.symbols:
-            descriptor = parse_symbol(info.symbol).descriptor
-            if descriptor is None:
+            key = _binding(parse_symbol(info.symbol))
+            if key is None:
                 continue
-            out[_binding(descriptor)] = _Definition(
+            out[key] = _Definition(
                 symbol=info.symbol,
                 relative_path=doc.relative_path,
                 signature=signature_of(info).text or None,
@@ -112,13 +118,21 @@ def _references(index: scip.Index, package: str | None) -> dict[tuple[str, str],
     out: dict[tuple[str, str], _Reference] = {}
     for info in index.external_symbols:
         p = parse_symbol(info.symbol)
-        if p.package is None or p.descriptor is None or p.package == package:
+        key = _binding(p)
+        if p.package is None or key is None or p.package == package:
             continue
-        out[(p.package, _binding(p.descriptor))] = _Reference(
+        out[(p.package, key)] = _Reference(
             symbol=info.symbol,
             guessed=any("guessed" in d for d in info.documentation),
         )
     return out
+
+
+def _symbol_columns(symbol: str) -> Row:
+    return {
+        **symbol_columns(symbol),
+        "descriptor": parse_symbol(symbol).canonical_descriptor,
+    }
 
 
 def _symbol_row(change: str, old: _Definition | None, new: _Definition | None) -> Row:
@@ -135,7 +149,7 @@ def _symbol_row(change: str, old: _Definition | None, new: _Definition | None) -
         "old_exported": old.exported if old else None,
         "new_exported": new.exported if new else None,
         "guessed": None,
-        **symbol_columns(current.symbol),
+        **_symbol_columns(current.symbol),
     }
 
 
@@ -153,7 +167,7 @@ def _dependency_row(change: str, old: _Reference | None, new: _Reference | None)
         "old_exported": None,
         "new_exported": None,
         "guessed": current.guessed,
-        **symbol_columns(current.symbol),
+        **_symbol_columns(current.symbol),
     }
 
 

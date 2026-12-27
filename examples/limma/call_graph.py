@@ -34,6 +34,8 @@ from typing import Any
 import duckdb
 import networkx as nx
 
+from scipr.symbols import parse_symbol
+
 EDGE_SQL = """
 select o.caller as source, o.symbol as target, count(*) as weight,
        any_value(o.package) as target_package, any_value(o.manager) as target_manager,
@@ -136,8 +138,10 @@ def build_graphs(db_path: Path | str) -> tuple[nx.DiGraph, nx.DiGraph, dict[str,
 
 def _short(symbol: str) -> str:
     """``scip-r cran limma 3.69.2 lmFit().`` -> ``lmFit``."""
-    desc = symbol.split(" ", 4)[-1]
-    return desc.rstrip(".").rstrip(")").rstrip("(") if desc.endswith("().") else desc.rstrip(".#")
+    p = parse_symbol(symbol)
+    if p.is_method:
+        return f"{p.name}({p.disambiguator})"
+    return p.qualified_name or symbol
 
 
 def pagerank(g: nx.DiGraph, damping: float = 0.85, iterations: int = 100) -> dict[str, float]:

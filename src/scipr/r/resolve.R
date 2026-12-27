@@ -279,7 +279,8 @@ for (nm in ns_names) {
       package = pkg_name,
       generator = nm,
       contains = if (is.null(inherit)) list() else list(list(
-        name = paste(deparse(inherit), collapse = ""), package = NA, version = NA, manager = NA, distance = 1L
+        name = if (is.name(inherit)) as.character(inherit) else paste(deparse(inherit), collapse = ""),
+        package = NA, version = NA, manager = NA, distance = 1L
       )),
       virtual = FALSE
     )

@@ -56,6 +56,7 @@ def test_render_text(testpkg_index: scip.Index) -> None:
     assert "== R/pipeline.R (R)" in text
     assert "symbol Function   scip-r cran testpkg 0.1.0 zscore()." in text
     assert "2:1-2:13       def  scip-r cran testpkg 0.1.0 run_pipeline()." in text
+    assert "scip-r cran testpkg 0.1.0 `print.zresult`()." in text
     assert "local 0" in text
     assert "== external symbols" in text
     assert text.endswith("\n")

@@ -38,12 +38,12 @@ need no string splitting. scip-r's symbol convention is
 | `manager` | string | `cran`, `bioconductor`, `r` (ships with R), or `.` when unknown (external references before `resolve`) |
 | `package` | string | R package name; null for locals |
 | `version` | string | package version; `.` when unknown (unresolved external reference) |
-| `descriptor` | string | `name().`, `name(Sig).`, `name#`, `Class#name().`, `Class#name.` or `name.` |
-| `name` | string | bare name without suffix, disambiguator or owner |
-| `owner` | string | owning class of an R6/RC member (`Counter` for `Counter#add().`); null otherwise |
-| `disambiguator` | string | S4 signature classes joined by `,` (e.g. `Interval`, `A,B`), trailing `ANY` dropped; null otherwise |
+| `descriptor` | string | `name().`, `` `generic,Sig-method`(). ``, `name#`, `Class#name().`, `Class#name.` or `name.`; a name with anything other than ASCII letters, digits and `_+-$` is in backticks (`` `print.demo`(). ``) |
+| `name` | string | plain R name, without backticks, suffix, S4 signature or owner (`print.demo`, `f<-`, `area`) |
+| `owner` | string | plain name of the owning class of an R6/RC member (`Counter` for `Counter#add().`); null otherwise |
+| `disambiguator` | string | S4 signature classes joined by `,` (`A,B` for `` `area,A,B-method`(). ``), trailing `ANY` dropped; null otherwise |
 | `is_function` | bool | descriptor ends in `).` (functions, S4 methods, member functions) |
-| `is_method` | bool | S4 method (`name(Sig).`) |
+| `is_method` | bool | S4 method (`` `generic,Sig-method`(). ``) |
 | `is_member` | bool | R6/RC method or field (`Class#name`) |
 | `is_class` | bool | class descriptor (`name#`): S4, reference or R6 class |
 
@@ -150,7 +150,8 @@ version, Bioconductor release or platform.
 
 `scip-r diff OLD NEW --format parquet|json` writes one table, one row per
 change between two indexes of the same package. Symbols are matched on
-`descriptor`, because the symbol string embeds the package version.
+the parsed descriptor (`owner`, `name`, `disambiguator` and kind), not on
+the symbol string, which embeds the package version.
 
 | column | type | meaning |
 | --- | --- | --- |
@@ -164,13 +165,16 @@ change between two indexes of the same package. Symbols are matched on
 | `old_signature`, `new_signature` | string | `signature` on each side (symbol scope) |
 | `old_exported`, `new_exported` | bool | `exported` on each side (symbol scope) |
 | `guessed` | bool | the package of a dependency is the static pass's guess (`base`), as in `external_symbols.guessed`; null for symbols |
-| parsed symbol columns | | of `new_symbol`, or `old_symbol` for removals |
+| parsed symbol columns | | of `new_symbol`, or `old_symbol` for removals; `descriptor` is always in the current spelling |
 
 A signature that is null on either side is unknown, not changed, and
 yields no row. `f().` and `f.` are the same binding: when the indexer can
 no longer tell that `f` is a function (`f <- make_f()`), the signature
-becomes unknown rather than the symbol being removed. Backticks are
-ignored, so `` `%||%` `` and `"%||%"` name the same symbol. A symbol defined
+becomes unknown rather than the symbol being removed. Spelling is
+ignored, so an index made before symbols followed SCIP's grammar (#71)
+can be compared with one made after: `print.demo().` and
+`` `print.demo`(). ``, or `area(A,B).` and `` `area,A,B-method`(). ``, are
+the same symbol and yield no row. A symbol defined
 more than once is taken from its last definition in collation order.
 References from the package to itself (`pkg::f` inside `pkg`) are not
 dependencies.

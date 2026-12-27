@@ -21,15 +21,28 @@ uses [Semantic Versioning](https://semver.org/).
   reports, one row per change, symbols added, removed, exported or
   unexported, signature changes, and references to other packages'
   symbols added, removed or with a changed version. Symbols are matched
-  on their descriptor; a null signature counts as unknown, not changed.
-  Output as a markdown summary (default), JSON, or Parquet with the same
-  index columns as the export tables. Python API in `scipr.diff`.
+  on their parsed descriptor; a null signature counts as unknown, not
+  changed. Output as a markdown summary (default), JSON, or Parquet with
+  the same index columns as the export tables. Python API in `scipr.diff`.
 - `scip-r label DIFF` (#28): reads a diff table and labels each change to
   a symbol `breaking`, `possibly_breaking`, `additive`, `cosmetic` or
   `internal`, with the reason. Signatures are compared argument by
   argument, so an argument with a default added at the end is additive
   and one inserted before an existing positional argument is possibly
   breaking. Python API in `scipr.labels`.
+
+### Changed
+
+- Symbol strings now follow SCIP's descriptor grammar (#71), so each R
+  name has one spelling however the source quoted it. A name with
+  anything other than ASCII letters, digits and `_+-$` is in backticks,
+  and an S4 method is named as R documents it: `print.demo().` becomes
+  `` `print.demo`(). ``, `f<-().` becomes `` `f<-`(). `` and `area(A,B).`
+  becomes `` `area,A,B-method`(). ``. The `name` column is always the
+  plain R name (`print.demo`, `f<-`, `area`); `disambiguator` is still
+  `A,B`. Indexes made by earlier versions should be rebuilt; `scip-r diff`
+  still matches an old index against a new one. New in `scipr.symbols`:
+  `escape_name` and `ParsedSymbol.canonical_descriptor`.
 
 ### Fixed
 
@@ -39,6 +52,12 @@ uses [Semantic Versioning](https://semver.org/).
   backticked definitions alike.
 - R6 members in `private = list(...)` are no longer flagged exported;
   `public` and `active` members still follow their class.
+- A call written `` `f<-`(x, v) `` now finds the package's own `"f<-"`
+  definition instead of a guessed `base` symbol, and `scip-r resolve`
+  resolves backticked calls such as `` `names<-`(x, v) ``, which it used
+  to leave unresolved (#71). `pkg::"f"` is the same symbol as `pkg::f`.
+- Strings in NAMESPACE are read as R reads them, escapes included, so
+  `exportPattern("\\.foo$")` matches names ending in `.foo`.
 
 ## [0.3.0] - 2026-12-05
 

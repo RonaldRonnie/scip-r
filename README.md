@@ -306,8 +306,13 @@ scip-r diff pkg-1.0.scip pkg-2.0.scip -f json -o d.json  # the rows as JSON
 scip-r diff pkg-1.0.scip pkg-2.0.scip -f parquet         # needs the export extra
 ```
 
-Symbols are matched on their descriptor, so `f().` in 1.0 and 2.0 are
-the same function. Each row is one change: a symbol `added`, `removed`,
+Symbols are matched on the parsed parts of their descriptor (owner, name,
+S4 signature, and whether it is a class), so `f().` in 1.0 and 2.0 are the
+same function.
+An index made before symbols followed SCIP's grammar (#71) can be
+compared with one made after: `print.demo().` and `` `print.demo`(). ``
+are the same symbol, and a symbol whose spelling is all that changed is
+not reported. Each row is one change: a symbol `added`, `removed`,
 `exported`, `unexported` or `signature_changed`, or a reference to
 another package's symbol `added`, `removed` or `version_changed`
 (versions are only known after `scip-r resolve`). A signature the static
@@ -371,17 +376,20 @@ Bioconductor software set.
 
 Package-level: `scip-r <manager> <package> <version> <descriptor>` where
 the manager is `cran`, `bioconductor` or `r` (ships with R), and the
-descriptor is `name().` for functions, `name(Sig).` for S4 methods,
-`Name#` for classes, `Class#name().` / `Class#name.` for R6 and
-reference-class members, and `name.` for other objects. External
-references seen only from source use `.` for both manager and version;
-`scip-r resolve` fills them in. Locals use SCIP's own `local N`
-convention, scoped per document.
+descriptor is `name().` for functions,
+`` `generic,Class1,Class2-method`(). `` for S4 methods (R's own name for
+the method), `Name#` for classes, `Class#name().` / `Class#name.` for R6
+and reference-class members, and `name.` for other objects. Descriptors
+follow SCIP's grammar: a name made only of ASCII letters, digits, `_`,
+`+`, `-` and `$` is written bare, any other in backticks with a backtick
+inside doubled, so `print.demo` is `` `print.demo`(). `` and `f<-` is
+`` `f<-`(). ``. External references seen only from source use `.` for
+both manager and version; `scip-r resolve` fills them in. Locals use
+SCIP's own `local N` convention, scoped per document.
 
-This is a project-specific convention, not part of the SCIP spec itself.
-SCIP treats the symbol string as opaque and human-readable, so any
-consistent scheme is valid. `scipr.symbols.parse_symbol` turns one back
-into its parts.
+The manager, package and version layout is a project-specific
+convention, not part of the SCIP spec itself. `scipr.symbols.parse_symbol`
+turns a symbol back into its parts, with plain R names.
 
 ## Optional: `scip-r resolve` with a real R session
 
