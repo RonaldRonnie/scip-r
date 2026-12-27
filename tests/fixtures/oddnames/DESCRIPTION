@@ -1,0 +1,6 @@
+Package: oddnames
+Version: 0.1.0
+Title: Names That Need Quoting in a SCIP Symbol
+Description: Read by the official scip command in CI. Never installed.
+License: MIT
+Imports: methods, R6, stats
