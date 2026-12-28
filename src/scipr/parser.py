@@ -29,6 +29,7 @@ Design notes (see README for the full write-up):
       ``assignInNamespace``, ``unlockBinding``) with a literal name are
       ``WriteAccess`` occurrences on the target symbol, with a diagnostic
       when the namespace is another package's
+    * replacement calls: ``f(x) <- v`` is a call to ``f<-``
     * bare calls to names that resolve to nothing above are treated as
       calls into "base" R and flagged as guesses; ``scip-r resolve`` can
       replace them with real answers.
@@ -121,6 +122,9 @@ NAMESPACE_WRITERS: dict[str, tuple[str, ...]] = {
     "unlockBinding": ("sym", "env"),
 }
 LOOP_NODES = frozenset({"for_statement", "while_statement", "repeat_statement"})
+# What can be modified in place: ``f(x) <- v``, ``x[i] <- v``, ``x[[i]] <- v``,
+# ``x$a <- v`` and ``x@a <- v``.
+REPLACEMENT_TARGETS = frozenset({"call", "subset", "subset2", "extract_operator"})
 LITERAL_NODES = frozenset(
     {"string", "integer", "float", "complex", "true", "false", "null", "na", "inf", "nan"}
 )
@@ -498,9 +502,8 @@ def _assignment_parts(src: bytes, node: Node) -> Assignment | None:
     simple name on the target side, or ``assign("name", value)``, describe
     it; else ``None``.
 
-    Not handled, by design: destructuring targets such as ``obj$field <- v``,
-    ``x[i] <- v`` or ``names(x) <- v``; those are walked as ordinary
-    expressions so the reads inside them are still recorded.
+    Targets such as ``names(x) <- v``, ``x[i] <- v`` or ``obj$field <- v``
+    bind no new name; see :func:`_replacement_target`.
     """
     if node.type == "call":
         return _assign_call_parts(src, node)
@@ -521,6 +524,21 @@ def _assignment_parts(src: bytes, node: Node) -> Assignment | None:
     if name is None:
         return None
     return Assignment(target=target, name=name, value=value)
+
+
+def _replacement_target(node: Node) -> Node | None:
+    """Target of an assignment that modifies part of an object:
+    ``names(x)`` in ``names(x) <- v``, ``x$a`` in ``v -> x$a``."""
+    op = node.child_by_field_name("operator")
+    if op is None:
+        return None
+    if op.type in ASSIGN_OPS_ALL:
+        target = node.child_by_field_name("lhs")
+    elif op.type in RIGHT_ASSIGN_OPS:
+        target = node.child_by_field_name("rhs")
+    else:
+        return None
+    return target if target is not None and target.type in REPLACEMENT_TARGETS else None
 
 
 def _callee(node: Node) -> Node | None:
@@ -1236,6 +1254,14 @@ class DocumentIndexer:
                 else:
                     self.walk(parts.value, scope)
                 return
+            target = _replacement_target(node)
+            if target is not None:
+                for child in node.children:
+                    if child.id == target.id:
+                        self._walk_replacement(child, scope)
+                    else:
+                        self.walk(child, scope)
+                return
             # fall through to generic recursion for non-assignment binary ops
 
         if t == "call":
@@ -1316,7 +1342,7 @@ class DocumentIndexer:
         else:
             self.emit_occurrence(a.target, existing, 0)
 
-    def _handle_namespace_ref(self, node: Node, *, is_call: bool) -> None:
+    def _handle_namespace_ref(self, node: Node, *, is_call: bool, suffix: str = "") -> None:
         pkg_node = node.child_by_field_name("lhs")
         name_node = node.child_by_field_name("rhs")
         op = node.child_by_field_name("operator")
@@ -1326,7 +1352,7 @@ class DocumentIndexer:
         name = _target_name(self.src, name_node)
         if package is None or name is None:
             return
-        ref = ExternalRef(package, name, is_call=is_call, guessed=False)
+        ref = ExternalRef(package, name + suffix, is_call=is_call, guessed=False)
         self.note_external(ref)
         internal = op is not None and op.type == ":::"
         self.emit_occurrence(
@@ -1369,14 +1395,56 @@ class DocumentIndexer:
         fn = _callee(node)
         args = node.child_by_field_name("arguments")
         if fn is not None:
-            if fn.type == "identifier":
-                self.handle_name_use(fn, scope, is_call=True)
-            elif fn.type == "namespace_operator":
-                self._handle_namespace_ref(fn, is_call=True)
-            else:
-                self.walk(fn, scope)
+            self._walk_callee(fn, scope)
         if args is not None:
             self.walk(args, scope)
+
+    def _walk_callee(self, fn: Node, scope: Scope | None, suffix: str = "") -> None:
+        """Record a call to ``fn``, or with ``suffix="<-"`` to its
+        replacement function. R reads ``"f"(x)`` as ``f(x)``."""
+        if fn.type in ("identifier", "string"):
+            self.handle_name_use(fn, scope, is_call=True, suffix=suffix)
+        elif fn.type == "namespace_operator":
+            self._handle_namespace_ref(fn, is_call=True, suffix=suffix)
+        else:
+            self.walk(fn, scope)
+
+    def _walk_replacement(self, node: Node, scope: Scope | None, *, nested: bool = False) -> None:
+        """Walk the target of ``target <- v``. ``f(x) <- v`` calls ``f<-``;
+        an inner level, as ``names`` in ``names(x)[1] <- v``, is read with
+        ``names`` and written back with ``names<-``, so it gets both.
+
+        ``[<-``, ``[[<-``, ``$<-`` and ``@<-`` are not recorded, just as
+        ``x[i]`` and ``x$a`` are not: which method runs depends on the class.
+        """
+        if node.type not in REPLACEMENT_TARGETS:
+            self.walk(node, scope)
+            return
+        if node.type == "extract_operator":
+            lhs = node.child_by_field_name("lhs")
+            if lhs is not None and lhs.type in REPLACEMENT_TARGETS:
+                self._walk_replacement(lhs, scope, nested=True)
+            else:
+                self._walk_extract(node, scope)
+            return
+        args = node.child_by_field_name("arguments")
+        inner: Node | None = None  # the object being modified, if inside ``args``
+        fn = _callee(node)
+        if fn is not None and node.type != "call":
+            self._walk_replacement(fn, scope, nested=True)
+        elif fn is not None:
+            if nested:
+                self._walk_callee(fn, scope)
+            if not nested or fn.type in ("identifier", "string", "namespace_operator"):
+                self._walk_callee(fn, scope, suffix="<-")
+            if args is not None:
+                inner = next((a for a in args.children if a.type == "argument"), None)
+        for a in args.children if args is not None else ():
+            value = a.child_by_field_name("value") if a.type == "argument" else None
+            if inner is not None and a.id == inner.id and value is not None:
+                self._walk_replacement(value, scope, nested=True)
+            else:
+                self.walk(a, scope)
 
     def _walk_definer(self, node: Node, definer: DefinerCall, scope: Scope | None) -> None:
         key = _symbol_key(definer.kind, definer.name, definer.disambiguator)
@@ -1466,8 +1534,13 @@ class DocumentIndexer:
         if body is not None:
             self.walk(body, scope)
 
-    def handle_name_use(self, node: Node, scope: Scope | None, *, is_call: bool) -> None:
-        name = self.name(node)
+    def handle_name_use(
+        self, node: Node, scope: Scope | None, *, is_call: bool, suffix: str = ""
+    ) -> None:
+        name = _target_name(self.src, node)
+        if not name:
+            return
+        name += suffix
         if scope is not None:
             local_sym = scope.get(name)
             if local_sym is not None:

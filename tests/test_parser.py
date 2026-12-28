@@ -475,6 +475,74 @@ def test_backticked_call_finds_string_defined_function(make_package: MakePackage
     assert list(idx.external_symbols) == [] and positions == []
 
 
+def _refs(idx: scip.Index, line: int) -> list[tuple[int, str]]:
+    """(start column, symbol) of the non-local references on ``line``."""
+    return [
+        (o.range[1], o.symbol)
+        for o in idx.documents[0].occurrences
+        if o.range[0] == line and not o.symbol_roles and not o.symbol.startswith("local ")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stmt", "expected"),
+    [
+        ("mcols(x) <- m", [(0, "S4Vectors . `mcols<-`().")]),
+        ("m -> mcols(x)", [(5, "S4Vectors . `mcols<-`().")]),
+        ("mcols(x) <<- m", [(0, "S4Vectors . `mcols<-`().")]),
+        ("Pkg::mcols(x) <- m", [(5, "Pkg . `mcols<-`().")]),
+        ('"mcols"(x) <- m', [(0, "S4Vectors . `mcols<-`().")]),
+        ('"mcols<-"(x, m)', [(0, "S4Vectors . `mcols<-`().")]),
+        ("tag(x) <- m", [(0, "SELF `tag<-`().")]),
+        ("names(x)[1] <- m", [(0, "base . names()."), (0, "base . `names<-`().")]),
+        ("names(x)$a <- m", [(0, "base . names()."), (0, "base . `names<-`().")]),
+        (
+            "tag(P::g(x), n(m)) <- m",
+            [
+                (0, "SELF `tag<-`()."),
+                (7, "P . g()."),
+                (7, "P . `g<-`()."),
+                (13, "base . n()."),
+            ],
+        ),
+        ("x[n(m)] <- m", [(2, "base . n().")]),
+        ("x$a[[n(m)]] <- m", [(5, "base . n().")]),
+        ("x@a <- n(m)", [(7, "base . n().")]),
+        ("x$get(m)", []),
+    ],
+)
+def test_replacement_calls(
+    make_package: MakePackage, stmt: str, expected: list[tuple[int, str]]
+) -> None:
+    src = f'"tag<-" <- function(x, value) x\nf <- function(x, m) {{\n{stmt}\n}}\n'
+    root = make_package({"R/a.R": src})
+    (root / "NAMESPACE").write_text('importFrom(S4Vectors, "mcols<-")\n')
+    want = [
+        (col, s.replace("SELF", "scip-r cran pkg 1.0.0") if "SELF" in s else f"scip-r . {s}")
+        for col, s in expected
+    ]
+    assert _refs(build_index(root), 2) == want
+
+
+def test_replacement_call_ignores_variable_named_like_the_getter(
+    make_package: MakePackage,
+) -> None:
+    root = make_package({"R/a.R": "f <- function(x, names) {\nnames(x) <- names\n}\n"})
+    assert _refs(build_index(root), 1) == [(0, "scip-r . base . `names<-`().")]
+
+
+def test_replacement_in_r6_method_keeps_member_reference(make_package: MakePackage) -> None:
+    src = (
+        'A <- R6Class("A", public = list(d = NULL, set = function(v) {\n'
+        "names(self$d)[1] <- v\n}))\n"
+    )
+    assert _refs(build_index(make_package({"R/a.R": src})), 1) == [
+        (0, "scip-r . base . names()."),
+        (0, "scip-r . base . `names<-`()."),
+        (11, "scip-r cran pkg 1.0.0 A#d."),
+    ]
+
+
 def test_guessed_and_qualified_names_are_plain(make_package: MakePackage) -> None:
     src = 'f <- function(x) { `names<-`(x, "b"); pkg::`g<-`(x, 1); base::`[[`(x, 1) }\n'
     positions: list = []
@@ -540,7 +608,7 @@ def test_destructuring_targets_are_walked_not_defined(make_package: MakePackage)
     assert ([0, 22, 23], "local 0", 0) in occ
     assert ([0, 24, 25], "local 1", 0) in occ
     assert not any(sym == "local 2" for _, sym, _ in occ)
-    assert [s.symbol for s in idx.external_symbols] == ["scip-r . base . names()."]
+    assert [s.symbol for s in idx.external_symbols] == ["scip-r . base . `names<-`()."]
 
 
 # --- S4 / R6 definitions ------------------------------------------------------
