@@ -702,6 +702,30 @@ def test_definer_calls_inside_functions_are_not_definitions(make_package: MakePa
     assert [s.symbol for s in idx.documents[0].symbols] == ["scip-r cran pkg 1.0.0 f()."]
 
 
+@pytest.mark.parametrize(
+    ("src", "descriptor"),
+    [
+        ('suppressWarnings(setGeneric("go"))\n', "go()."),
+        ('suppressWarnings(classes = "warning", expr = setGeneric("go"))\n', "go()."),
+        ('invisible(setMethod("show", "Foo", function(object) NULL))\n', "`show,Foo-method`()."),
+        ('invisible(suppressMessages(setClass("Foo")))\n', "Foo#"),
+    ],
+)
+def test_definer_calls_inside_value_wrappers_are_definitions(
+    make_package: MakePackage, src: str, descriptor: str
+) -> None:
+    idx = build_index(make_package({"R/a.R": src}))
+    assert [s.symbol for s in idx.documents[0].symbols] == [f"scip-r cran pkg 1.0.0 {descriptor}"]
+
+
+@pytest.mark.parametrize("src", ['identity(setClass("Foo"))\n', 'local({ setClass("Foo") })\n'])
+def test_definer_calls_inside_other_calls_are_not_definitions(
+    make_package: MakePackage, src: str
+) -> None:
+    idx = build_index(make_package({"R/a.R": src}))
+    assert list(idx.documents[0].symbols) == []
+
+
 def test_enclosing_function_in_positions(make_package: MakePackage) -> None:
     root = make_package(
         {
@@ -927,6 +951,26 @@ def test_r6_private_members_are_not_exported(make_package: MakePackage) -> None:
         "Kid#bump().": False,
         "Kid.": True,
     }
+
+
+def test_wrapped_r6class_defines_class_and_members(make_package: MakePackage) -> None:
+    root = make_package(
+        {
+            "R/a.R": (
+                'x <- suppressMessages(R6::R6Class("x",\n'
+                "  public = list(f = function() 1),\n"
+                "  private = list(p = NULL)\n"
+                "))\n"
+            )
+        }
+    )
+    (root / "NAMESPACE").write_text("export(x)\n")
+    idx = build_index(root)
+    exported = {
+        s.symbol.rsplit(" ", 1)[1]: EXPORTED_DOC in s.documentation
+        for s in idx.documents[0].symbols
+    }
+    assert exported == {"x#": True, "x#f().": True, "x#p.": False, "x.": True}
 
 
 def test_reference_class_methods(make_package: MakePackage) -> None:

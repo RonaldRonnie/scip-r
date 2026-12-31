@@ -64,6 +64,10 @@ uses [Semantic Versioning](https://semver.org/).
   dependency changes.
 - Strings in NAMESPACE are read as R reads them, escapes included, so
   `exportPattern("\\.foo$")` matches names ending in `.foo`.
+- A class, generic or method defined inside `suppressMessages`,
+  `suppressWarnings` or `invisible` is indexed, as in callr's
+  `r_session <- suppressMessages(R6::R6Class(...))` (#72). Other wrappers,
+  `local` included, are still not looked through.
 
 ## [0.3.0] - 2026-12-05
 
