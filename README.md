@@ -150,6 +150,10 @@ scip-r batch pkgs/ -o out --jobs 8 --export parquet --hive   # many packages at 
   value, emitted as references to synthetic external symbols (so you get
   *something* to hover/navigate to even without indexing the target
   package separately).
+- Replacement calls: `f(x) <- v` is recorded as a call to `` `f<-` ``, and
+  in a nested target such as `names(x)[1] <- v`, `names` refers to both
+  `names` and `` `names<-` ``. The operators `[<-`, `[[<-`, `$<-` and `@<-`
+  are not recorded, and neither are the matching reads.
 - Unqualified calls that don't resolve to a local or a package symbol are
   recorded as calls into a synthetic `base` package. This is a **guess**,
   not a semantic fact (see Limitations), and is labeled as such in the

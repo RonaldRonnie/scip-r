@@ -56,6 +56,12 @@ uses [Semantic Versioning](https://semver.org/).
   definition instead of a guessed `base` symbol, and `scip-r resolve`
   resolves backticked calls such as `` `names<-`(x, v) ``, which it used
   to leave unresolved (#71). `pkg::"f"` is the same symbol as `pkg::f`.
+- `f(x) <- v` is recorded as a call to `` `f<-` `` instead of `f`, resolved
+  like any other call, and in a nested target such as `names(x)[1] <- v`,
+  `names` refers to both `names` and `` `names<-` `` (#82). A call through
+  a string, `"f<-"(x, v)`, is recorded too. Rebuild older indexes before
+  comparing: `scip-r diff` against one reports these references as
+  dependency changes.
 - Strings in NAMESPACE are read as R reads them, escapes included, so
   `exportPattern("\\.foo$")` matches names ending in `.foo`.
 
