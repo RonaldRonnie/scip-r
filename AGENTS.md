@@ -3,6 +3,7 @@
 Static SCIP indexer for R packages. Python, `src/` layout, managed with uv.
 
 - Setup: `uv sync --all-extras`. Needs a C compiler; no R needed.
+- Before a PR: `just check` (CI's ruff, mypy and pytest). CI also runs a CLI smoke test, `scip lint`, the R resolver and `uv build` (`.github/workflows/ci.yml`).
 - Test: `uv run pytest` (fast, ~1 s). Lint: `uv run ruff check . && uv run ruff format .`. Types: `uv run mypy`.
 - Entry points: `src/scipr/cli.py` (typer), `src/scipr/parser.py` (the indexer).
 - `src/scipr/scip_pb2.py` is generated from `proto/scip.proto`; never hand-edit.
