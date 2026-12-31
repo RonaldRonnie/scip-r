@@ -139,6 +139,14 @@ R6_CLASS_DEFINERS = frozenset({"R6Class"})
 CLASS_DEFINERS = S4_CLASS_DEFINERS | RC_CLASS_DEFINERS | R6_CLASS_DEFINERS
 GENERIC_DEFINERS = frozenset({"setGeneric"})
 METHOD_DEFINERS = frozenset({"setMethod"})
+# Calls that return the value of their first formal, so a definer wrapped in
+# one still defines: ``x <- suppressMessages(R6Class("x"))``. Not ``local``,
+# whose block has a scope of its own.
+VALUE_WRAPPERS = {
+    "suppressMessages": ("expr", "classes"),
+    "suppressWarnings": ("expr", "classes"),
+    "invisible": ("x",),
+}
 R6_SECTIONS = ("public", "private", "active")
 RC_SECTIONS = ("methods", "fields")
 SELF_NAMES = frozenset({"self", "private", ".self"})
@@ -813,6 +821,16 @@ def _members_of(src: bytes, section_value: Node, section: str) -> list[Member]:
     return out
 
 
+def _unwrap(src: bytes, node: Node) -> Node:
+    """``node`` without the ``VALUE_WRAPPERS`` calls around it."""
+    while node.type == "call" and (formals := VALUE_WRAPPERS.get(_call_name(src, node) or "")):
+        inner = _match_args(src, node, formals).get(formals[0])
+        if inner is None:
+            break
+        node = inner
+    return node
+
+
 def _definer_call(src: bytes, node: Node) -> DefinerCall | None:
     if node.type != "call":
         return None
@@ -906,7 +924,8 @@ def collect_top_level_symbols(
 
     Covers assignments (chained ones define every name), ``setClass`` /
     ``setRefClass`` / ``R6Class`` classes and their members, ``setGeneric``
-    and ``setMethod``. When a name is defined in more than one file the
+    and ``setMethod``, also inside ``VALUE_WRAPPERS`` such as
+    ``suppressMessages(...)``. When a name is defined in more than one file the
     last file wins, mirroring R's "last source wins" collation behaviour.
     ``namespace`` (parsed NAMESPACE) marks exported symbols. ``sources``
     lets a caller that has already read the files pass their bytes in.
@@ -926,7 +945,7 @@ def collect_top_level_symbols(
             while (parts := _assignment_parts(src, node)) is not None:
                 chain.append(parts)
                 node = parts.value
-            definer = _definer_call(src, node)
+            definer = _definer_call(src, _unwrap(src, node))
             if definer is not None:
                 key = _symbol_key(definer.kind, definer.name, definer.disambiguator)
                 symbols[key] = TopLevelSymbol(
