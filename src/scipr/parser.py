@@ -9,9 +9,9 @@ Design notes (see README for the full write-up):
     * top-level assignments (``<-``, ``=``, ``<<-``, ``->``, ``->>``,
       chained, string-literal targets) -- package-level SCIP symbols
     * ``setClass``/``setRefClass``/``R6Class``/S7 ``new_class`` (classes),
-      ``setGeneric`` and S7 ``new_generic`` (generics), ``setMethod`` (S4
-      methods) and the members of R6 / reference classes and S7 properties
-      (``Class#name``)
+      ``setGeneric`` and S7 ``new_generic`` (generics), ``setMethod`` and S7
+      ``method<-`` (methods, also in a top-level ``local()``) and the members
+      of R6 / reference classes and S7 properties (``Class#name``)
     * NAMESPACE: exported symbols are marked, ``importFrom`` names resolve
       to their package, ``S3method`` registrations link methods to generics
     * function parameters, ``for``-loop variables and in-body assignments
@@ -42,6 +42,7 @@ Design notes (see README for the full write-up):
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -845,6 +846,88 @@ def _s7_generic_formals(src: bytes, node: Node) -> tuple[str, ...] | None:
     return None if names is None else (*names, "...")
 
 
+def _s7_method_parts(src: bytes, node: Node) -> tuple[Node, Node] | None:
+    """``(target, value)`` of ``method(generic, signature) <- value``."""
+    target = _replacement_target(node) if node.type == "binary_operator" else None
+    if target is None or target.type != "call" or _call_name(src, target) != "method":
+        return None
+    lhs = node.child_by_field_name("lhs")
+    return target, cast(Node, node.child_by_field_name("rhs" if target == lhs else "lhs"))
+
+
+def _s7_class_name(src: bytes, node: Node, generators: dict[str, str]) -> str | None:
+    """A class in an S7 signature: the class a package variable holds,
+    ``S3<by>`` for ``new_S3_class("by")`` as S7 prints it, else the name as
+    written. None for a union, which stands for several classes."""
+    if node.type == "namespace_operator":
+        node = node.child_by_field_name("rhs") or node
+    if node.type == "identifier":
+        return generators.get(_name(src, node), _name(src, node))
+    callee = _call_name(src, node) if node.type == "call" else None
+    if callee == "new_S3_class":
+        cls = _match_args(src, node, ("class", "constructor", "validator")).get("class")
+        if s3 := _string_list(src, cls) if cls is not None else None:
+            return f"S3<{'/'.join(s3)}>"
+    op = node.child_by_field_name("operator")
+    if callee == "new_union" or (op is not None and op.type == "|"):
+        return None
+    return _compact_source(src, node)
+
+
+def _s7_method(src: bytes, node: Node, generators: dict[str, str]) -> DefinerCall | None:
+    """``method(generic, signature) <- definition``; through chained
+    assignments, the definition is the final value."""
+    if (parts := _s7_method_parts(src, node)) is None:
+        return None
+    target, value = parts
+    while (inner := _s7_method_parts(src, value)) is not None:
+        value = inner[1]
+    args = _match_args(src, target, ("generic", "signature"))
+    generic, signature = args.get("generic"), args.get("signature")
+    if generic is not None and generic.type == "namespace_operator":
+        generic = generic.child_by_field_name("rhs")
+    if generic is None or generic.type != "identifier" or signature is None:
+        return None
+    is_list = signature.type == "call" and _call_name(src, signature) == "list"
+    classes = [v for _n, v in _call_args(src, signature)] if is_list else [signature]
+    name = _name(src, generic)
+    names = tuple(n for c in classes if (n := _s7_class_name(src, c, generators)) is not None)
+    if len(names) < len(classes) or any("," in n for n in (name, *names)):
+        return None  # a comma would split the method's name
+    return DefinerCall(
+        kind="method",
+        name=name,
+        name_node=generic,
+        signature=names,
+        function=value if value.type == "function_definition" else None,
+        function_ref=_name(src, value) if value.type == "identifier" else None,
+    )
+
+
+def _s7_method_statements(src: bytes, stmt: Node) -> Iterator[Node]:
+    """The ``method(...) <- ...`` assignments of a top-level statement: at the
+    end of an assignment chain, chained, or in ``local()``."""
+    node = stmt
+    while (parts := _assignment_parts(src, node)) is not None:
+        node = parts.value
+    node = _unwrap(src, node)
+    while (assignment := _s7_method_parts(src, node)) is not None:
+        yield node
+        node = assignment[1]
+    for inner in _local_body(src, node):
+        yield from _s7_method_statements(src, inner)
+
+
+def _local_body(src: bytes, node: Node) -> list[Node]:
+    """Statements of ``local({ ... })`` or ``local(statement)``."""
+    if node.type != "call" or _call_name(src, node) != "local":
+        return []
+    expr = _match_args(src, node, ("expr", "envir")).get("expr")
+    if expr is None:
+        return []
+    return expr.children if expr.type == "braced_expression" else [expr]
+
+
 def _unwrap(src: bytes, node: Node) -> Node:
     """``node`` without the ``VALUE_WRAPPERS`` calls around it."""
     while node.type == "call" and (formals := VALUE_WRAPPERS.get(_call_name(src, node) or "")):
@@ -954,6 +1037,7 @@ def collect_top_level_symbols(
     """
     parser = Parser(R_LANGUAGE)
     symbols: dict[str, TopLevelSymbol] = {}
+    s7_methods: list[tuple[Path, bytes, Node]] = []
     for path in files:
         src = sources[path] if sources is not None else path.read_bytes()
         tree = parser.parse(src)
@@ -967,6 +1051,7 @@ def collect_top_level_symbols(
             while (parts := _assignment_parts(src, node)) is not None:
                 chain.append(parts)
                 node = parts.value
+            s7_methods.extend((path, src, m) for m in _s7_method_statements(src, stmt))
             value = _unwrap(src, node)
             definer = _definer_call(src, value)
             if definer is not None:
@@ -1013,6 +1098,20 @@ def collect_top_level_symbols(
                     range=_node_range(a.target),
                     formals=formals,
                 )
+    generators = _generators(symbols)
+    for path, src, node in s7_methods:
+        if (definer := _s7_method(src, node, generators)) is not None:
+            key = _symbol_key("method", definer.name, definer.disambiguator)
+            symbols[key] = TopLevelSymbol(
+                name=definer.name,
+                kind="method",
+                signature=_decode(src, node).split("\n")[0][:120],
+                file=path,
+                range=_node_range(definer.name_node),
+                disambiguator=definer.disambiguator,
+                formals=_formals(src, definer.function) if definer.function else None,
+                formals_from=definer.function_ref,
+            )
     # setMethod("f", "A", .f_impl): borrow the formals of the named function.
     for sym in symbols.values():
         if sym.formals is None and sym.formals_from is not None:
@@ -1026,6 +1125,11 @@ def collect_top_level_symbols(
                 alias.kind = "function"  # e.g. "dimnames<-.MAList" <- .setdimnames
         _mark_exports(symbols, namespace)
     return symbols
+
+
+def _generators(symbols: dict[str, TopLevelSymbol]) -> dict[str, str]:
+    """Class name by the variable holding its generator."""
+    return {s.generator: s.name for s in symbols.values() if s.kind == "class" and s.generator}
 
 
 def _mark_exports(symbols: dict[str, TopLevelSymbol], ns: NamespaceInfo) -> None:
@@ -1068,6 +1172,7 @@ class DocumentIndexer:
         self.relative_path = relative_path
         self.package = package
         self.top_level = top_level
+        self.generators = _generators(top_level)
         self.namespace = namespace
         # NAMESPACE entries win over runtime registrations of the same method.
         self.s3_methods: dict[str, S3Method] = {
@@ -1089,6 +1194,7 @@ class DocumentIndexer:
         self._enclosing: str | None = None
         self._stmt: Node | None = None
         self._class_ctx: str | None = None  # R6/RC class whose method is being walked
+        self._s7_methods: set[int] = set()  # ids of the S7 method assignments pass 1 saw
 
     # -- helpers -------------------------------------------------------------
 
@@ -1273,6 +1379,9 @@ class DocumentIndexer:
 
     def index(self, root: Node) -> None:
         """Walk every top-level statement of a parsed file."""
+        self._s7_methods = {
+            m.id for stmt in root.children for m in _s7_method_statements(self.src, stmt)
+        }
         for stmt in root.children:
             self._stmt = stmt
             self.walk(stmt, None)
@@ -1298,6 +1407,10 @@ class DocumentIndexer:
                 else:
                     self.walk(parts.value, scope)
                 return
+            if node.id in self._s7_methods and (m := _s7_method(self.src, node, self.generators)):
+                sym = self.top_level.get(_symbol_key("method", m.name, m.disambiguator))
+                if sym is not None:
+                    self.emit_top_level_definition(sym, m.name_node, enclosing=node)
             target = _replacement_target(node)
             if target is not None:
                 for child in node.children:

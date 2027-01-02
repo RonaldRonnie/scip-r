@@ -35,7 +35,16 @@ uses [Semantic Versioning](https://semver.org/).
   fields (`ggplot#data.`), and a `parent` defined in the package is linked
   as for R6 `inherit`. A variable assigned `new_generic(...)` is a
   function, with the formals of `fun` or else the dispatch arguments and
-  `...`. S7 methods are not indexed yet.
+  `...`.
+- S7 methods (#74): `method(print, class_ggplot) <- function(x, ...)` is
+  `` `print,ggplot-method`(). ``, named as S4 methods are. A class held by
+  a package variable is named by its class, in any file; any other is kept
+  as written without `pkg::`, and `new_S3_class("by")` is `S3<by>`, as S7
+  prints it. Multiple dispatch (`list(...)`), chained assignments and
+  methods in a top-level `local()` or `suppressMessages()` are indexed; a
+  method for a union of classes is not. A method given by name borrows
+  that function's formals, and `scip-r label` treats a removed S7 method
+  like a removed S4 one.
 
 ### Changed
 
